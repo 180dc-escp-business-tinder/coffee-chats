@@ -298,9 +298,10 @@ function mulberry(seed){let t=seed>>>0;return function(){t=(t+0x6D2B79F5)>>>0;le
 //   1. another campus, another team   2. another campus, same team   3. same campus, another team
 // Exception: once someone has every other campus stamped, a partner from their own campus on another team
 // counts as level 1, because that's their last (home) stamp.
-// Order: mutual picks, then one-way picks (longest wait first), then everyone else, filling level 1 for
-// as many people as possible before falling back to 2, then 3. Within a level: a campus they still need,
-// then skill swap and campus pairs that haven't talked yet. Anyone left over joins a pair as a group of three.
+// Order: mutual picks first. Then everyone else, filling level 1 for as many people as possible before
+// falling back to 2, then 3. A one-way pick never jumps a level: it only wins between options at the same
+// level. Within a level: a campus they still need, then a one-way pick, then skill swap and campus pairs
+// that haven't talked yet. Anyone left over joins a pair as a group of three.
 // Pairs P&O set by hand ('fixed') go in first, exactly as given, and everyone else is paired around them.
 function makePairs(input){
   const {profiles,picks,history,round,edges,seed}=input;
@@ -345,18 +346,18 @@ function makePairs(input){
   for(const g of fixed)add(g.slice(),'manual');
   const swapCount=(a,b)=>{const A=byId.get(a),B=byId.get(b);return overlap(A.teach,B.learn).length+overlap(B.teach,A.learn).length};
   const linkCount=(a,b)=>(edges||{})[campusPair(byId.get(a).campus,byId.get(b).campus)]||0;
-  // A campus someone still needs counts most (20 per person), then skills, team, role and new campus links.
-  const score=(a,b)=>{const A=byId.get(a),B=byId.get(b);return gain(a,b)*20+Math.min(swapCount(a,b),4)*3+(A.team!==B.team?2:0)+(A.role!==B.role?1:0)+(!home(a,b)?4/(1+linkCount(a,b)):0)+rand()*0.5};
+  // One-way pick, either direction. Worth less than a campus someone still needs (20), more than the rest.
+  const picked=(a,b)=>pk(a).includes(b)||pk(b).includes(a);
+  // A campus someone still needs counts most (20 per person), then a one-way pick (15), then skills, team,
+  // role and new campus links.
+  const score=(a,b)=>{const A=byId.get(a),B=byId.get(b);return gain(a,b)*20+(picked(a,b)?15:0)+Math.min(swapCount(a,b),4)*3+(A.team!==B.team?2:0)+(A.role!==B.role?1:0)+(!home(a,b)?4/(1+linkCount(a,b)):0)+rand()*0.5};
   // 1. Picked each other. Better levels go first.
   const mutual=[];
   for(const a of eligible)for(const b of pk(a))if(a<b&&pk(b).includes(a)&&ok(a,b))mutual.push([a,b]);
   mutual.sort((x,y)=>(level(x[0],x[1])-level(y[0],y[1]))||(wait(y[0])+wait(y[1]))-(wait(x[0])+wait(x[1]))||jit.get(x[0])-jit.get(y[0]));
   for(const [a,b] of mutual)if(!taken.has(a)&&!taken.has(b))add([a,b],'mutual');
-  // 2. One-way picks, longest wait first. Of someone's picks, the best level wins.
-  for(const a of [...eligible].sort(order)){if(taken.has(a))continue;
-    const free=pk(a).filter(b=>!taken.has(b)&&ok(a,b)).sort((x,y)=>level(a,x)-level(a,y));const b=free[0];
-    if(b)add([a,b],'picked')}
-  // 3. Everyone else, most constrained first.
+  // 2. Everyone else, most constrained first, level by level. One-way picks are part of the score, so they
+  // never cost anyone a better level. The person who picked goes first in the pair, so their card says so.
   const greedy=(pool,rel,reasonOf)=>{let rest=pool.slice();const stuck=[];
     while(rest.length>1){
       const opts=new Map(rest.map(u=>[u,rest.filter(v=>rel(u,v))]));
@@ -366,14 +367,14 @@ function makePairs(input){
       const a=rest[0],cand=opts.get(a);
       if(!cand.length){stuck.push(a);rest=rest.slice(1);continue}
       let best=cand[0],bs=-Infinity;for(const b of cand){const sc=score(a,b);if(sc>bs){bs=sc;best=b}}
-      add([a,best],reasonOf(a,best));
+      if(picked(a,best))add(pk(a).includes(best)?[a,best]:[best,a],'picked');else add([a,best],reasonOf(a,best));
       rest=rest.filter(u=>u!==a&&u!==best);
     }
     return stuck.concat(rest)};
   let left=greedy(eligible.filter(u=>!taken.has(u)),lvl1,(a,b)=>homeTime(a,b)?'home':swapCount(a,b)>0?'swap':linkCount(a,b)===0?'newlink':'mix');
   left=greedy(left,lvl2,()=>'sameteam');
   left=greedy(left,teamMix,()=>'team');
-  // 4. Leftovers join a pair as a group of three, on another campus if possible.
+  // 3. Leftovers join a pair as a group of three, on another campus if possible.
   const unmatched=[];
   for(const u of left){
     let best=null,bs=-Infinity;
@@ -688,8 +689,8 @@ function deckView(){
           h('h3',null,'How pairs are made'),
           h('ol',{class:'mini'},
             h('li',null,'If you picked each other, you’re matched first.'),
-            h('li',null,'Then one-way picks, if that person is free that round.'),
-            h('li',null,'Everyone else is paired on skills.')),
+            h('li',null,'Then everyone is paired with another campus first.'),
+            h('li',null,'If someone you picked is as good a fit as anyone else, you get them.')),
           h('p',{class:'hint'},'You always meet someone new. First choice: another campus and another team. Then another campus. Then someone on your campus from another team. Never someone from your own campus and team.'),
           h('p',{class:'hint'},h('a',{href:'#rules'},'All the rules')),
           h('p',{class:'hint'},h('span',{class:'chip hit'},'Green'),' skills line up with yours: they can teach what you want to learn, or want to learn what you teach.')))));
@@ -821,7 +822,7 @@ function rulesView(){
       sec('Your card',['Everyone sees your codename, campus, skills and fun fact.','Your real name, email, team and role stay hidden until you’re matched. Only your matches and P&O see them.','Pick a codename and fun fact nobody can trace to you. That’s what keeps it blind.']),
       sec('Picking',['Swipe right (Want to meet) on up to 3 people. Skip the rest, or Shuffle the deck for a new order.','Campuses you still need come first, then other campuses, then people on your campus from other teams.','Picks are private. Nobody is told who picked them, or who didn’t.']),
       sec('Rounds',['P&O sends a new round about every two weeks. Your match appears in My match.','Every round: you’re in every round. Once a month: you sit out the round after you’re matched. Pause: you’re out until you switch back on in Profile.']),
-      sec('Who you meet',['If you picked each other, you’re matched first. Then one-way picks.','Everyone else, best first: another campus and another team, then another campus, then someone on your campus from another team.',
+      sec('Who you meet',['If you picked each other, you’re matched first.','Everyone else, best first: another campus and another team, then another campus, then someone on your campus from another team.','A one-way pick counts when that person is as good a fit as anyone else. It never costs someone a chat with another campus.',
         'Campuses you haven’t met yet come first. If you’ve already met Madrid, your next match is more likely London or Turin than Madrid again.',
         'Once you’ve met every other campus, you’re paired with someone from your own campus on another team, for your home stamp.','Never someone from your own campus and team, and never the same person twice.','Odd numbers? Someone joins a pair as a group of three.']),
       sec('The chat',['The match card says who books the call. Send a 20 to 30 minute slot that week.','Have the chat before the due date, then mark it done and rate it from 1 to 5. Only P&O sees your answers.','Couldn’t make it happen? Mark it as didn’t happen, so P&O can help.']),
